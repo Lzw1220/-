@@ -9,6 +9,7 @@ from collections import deque
 
 import matplotlib.pyplot as plt
 import networkx as nx
+import numpy as np
 
 # === matplotlib 中文与负号显示配置 ===
 plt.rcParams['font.sans-serif'] = ['SimHei']
@@ -181,6 +182,33 @@ def min_cost_max_flow(C, B, vs, vt, node_labels):
 #  全景可视化绘图函数
 # ═══════════════════════════════════════════════════════════════════════
 
+def _arc_label_pos(pos, u, v, rad):
+    """
+    计算弧形边 (u→v) 在弧线中段上方的标签放置坐标。
+
+    参数:
+        pos: 节点坐标字典 {node: (x, y)}
+        u, v: 边的起止节点
+        rad: arc3 的弧度半径参数
+
+    返回:
+        (x, y): 弧形中段偏离弦的近似坐标
+    """
+    x1, y1 = pos[u]
+    x2, y2 = pos[v]
+    # 弦中点
+    mx, my = (x1 + x2) / 2, (y1 + y2) / 2
+    # 弦向量 → 左法向量（顺时针旋转 90°）
+    dx, dy = x2 - x1, y2 - y1
+    length = np.hypot(dx, dy)
+    if length < 1e-6:
+        return mx, my
+    perp_x, perp_y = -dy / length, dx / length
+    # arc3 的弧顶偏离约为 0.5 * rad * chord_length
+    offset = 0.5 * rad * length
+    return mx + offset * perp_x, my + offset * perp_y
+
+
 def plot_full_history(C, B, history, vs, vt, node_labels):
     """
     绘制每次迭代的全景连环画长图：左列为物理图状态，右列为费用网络W图。
@@ -276,7 +304,7 @@ def plot_full_history(C, B, history, vs, vt, node_labels):
                 edge_widths_left.append(2.5)
             else:
                 edge_colors_left.append('#aaaaaa')   # 浅灰细线：空边
-                edge_widths_left.append(0.8)
+                edge_widths_left.append(1.2) #调整粗细
 
         nx.draw_networkx_nodes(
             G_left, pos, ax=ax_left,
@@ -290,7 +318,7 @@ def plot_full_history(C, B, history, vs, vt, node_labels):
             connectionstyle='arc3,rad=0.08'
         )
 
-        # 左图边标签：(容量, 费用, 当前流量)
+        # 左图边标签：(容量, 费用, 当前流量) — 带白色底色防遮挡
         edge_labels_left = {}
         for u, v in G_left.edges():
             cap_str = '∞' if C[u][v] >= 99999 else str(C[u][v])
@@ -299,7 +327,9 @@ def plot_full_history(C, B, history, vs, vt, node_labels):
             G_left, pos, ax=ax_left,
             edge_labels=edge_labels_left,
             font_size=7, font_color='#2c3e50',
-            label_pos=0.5
+            label_pos=0.5,
+            bbox=dict(boxstyle='round,pad=0.2', facecolor='white',
+                      edgecolor='#cccccc', alpha=0.85)
         )
 
         # 节点标签
@@ -348,16 +378,28 @@ def plot_full_history(C, B, history, vs, vt, node_labels):
                 connectionstyle='arc3,rad=0.15'
             )
 
-        # 右图边标签：仅标注 W 值
-        edge_labels_right = {}
+        # 右图边标签：手动标在弧线中段上方，加粗 + 白底防遮挡
         for u, v in G_right.edges():
-            edge_labels_right[(u, v)] = str(W[u][v])
-        nx.draw_networkx_edge_labels(
-            G_right, pos, ax=ax_right,
-            edge_labels=edge_labels_right,
-            font_size=7, font_color='#2c3e50',
-            label_pos=0.5
-        )
+            label = str(W[u][v])
+            rad = 0.15
+            lx, ly = _arc_label_pos(pos, u, v, rad)
+            # 确定这条边是正向(u→v 且 v→u 也存在)还是单向
+            is_bidir = G_right.has_edge(v, u)
+            if is_bidir:
+                # 双向边：将内向弧标签向外偏移更多
+                offset_y = 0.25
+            else:
+                offset_y = 0.15
+            # 在弧线偏离方向上再偏移一点
+            ax_right.annotate(
+                label,
+                xy=(lx, ly), xytext=(lx, ly + offset_y),
+                fontsize=9, fontweight='bold', color='#1a1a2e',
+                ha='center', va='center',
+                bbox=dict(boxstyle='round,pad=0.15', facecolor='white',
+                          edgecolor='#cccccc', alpha=0.9),
+                zorder=10,
+            )
 
         # 节点标签
         nx.draw_networkx_labels(
