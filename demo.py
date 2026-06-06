@@ -4,6 +4,16 @@
 基于"伴随网络"概念，物理图状态与寻路距离图严格分离
 """
 
+import copy
+from collections import deque
+
+import matplotlib.pyplot as plt
+import networkx as nx
+
+# === matplotlib 中文与负号显示配置 ===
+plt.rcParams['font.sans-serif'] = ['SimHei']
+plt.rcParams['axes.unicode_minus'] = False
+
 INF = float('inf')
 
 
@@ -31,6 +41,7 @@ def min_cost_max_flow(C, B, vs, vt, node_labels):
     total_flow = 0      # 累计总流量
     total_cost = 0      # 累计总费用
     iteration = 0
+    history = []        # 每次迭代的快照，用于绘图回放
 
     print("=" * 70)
     print("  最小费用最大流 (Minimum Cost Maximum Flow)")
@@ -118,6 +129,19 @@ def min_cost_max_flow(C, B, vs, vt, node_labels):
             break
 
         # ============================================================
+        # ★ 快照记录：在更新 F 之前保存当前状态用于可视化
+        # ============================================================
+        snapshot = {
+            'F_before': copy.deepcopy(F),
+            'W':         copy.deepcopy(W),
+            'path':      list(path),
+            'delta_f':   delta_f,
+            'unit_cost': dist[vs][vt],
+            'iteration': iteration,
+        }
+        history.append(snapshot)
+
+        # ============================================================
         # 步骤 5: 更新物理流量矩阵 F
         # ============================================================
         for i in range(len(path) - 1):
@@ -150,7 +174,216 @@ def min_cost_max_flow(C, B, vs, vt, node_labels):
     print(f"  最终结果:  最大流 = {total_flow},  最小费用 = {total_cost}")
     print("=" * 70)
 
-    return total_flow, total_cost
+    return total_flow, total_cost, history
+
+
+# ═══════════════════════════════════════════════════════════════════════
+#  全景可视化绘图函数
+# ═══════════════════════════════════════════════════════════════════════
+
+def plot_full_history(C, B, history, vs, vt, node_labels):
+    """
+    绘制每次迭代的全景连环画长图：左列为物理图状态，右列为费用网络W图。
+
+    参数:
+        C:           容量矩阵 (N×N)
+        B:           初始单位费用矩阵 (N×N)
+        history:     每次迭代的快照列表，每个快照包含:
+                     F_before, W, path, delta_f, unit_cost, iteration
+        vs, vt:      源点 & 汇点索引
+        node_labels: idx -> name 映射
+    """
+    N = len(C)
+    num_iter = len(history)
+
+    # ── 1. 创建画布 ──
+    fig, axes = plt.subplots(num_iter, 2, figsize=(14, 5.5 * num_iter))
+    # 兼容只有1次迭代时 axes 是1-D的情况
+    if num_iter == 1:
+        axes = axes.reshape(1, 2)
+
+    fig.suptitle('最小费用最大流 — 迭代全景图', fontsize=18, fontweight='bold', y=0.98)
+
+    # ── 2. 全局坐标 pos：基于原图 BFS 分层，强制 vt 层级最大 ──
+    layer = {}          # node -> layer 编号
+    visited = set()
+
+    # 从 vs 做 BFS
+    q = deque()
+    q.append(vs)
+    visited.add(vs)
+    layer[vs] = 0
+
+    while q:
+        u = q.popleft()
+        for v in range(N):
+            if C[u][v] > 0 and v not in visited:
+                visited.add(v)
+                layer[v] = layer[u] + 1
+                q.append(v)
+
+    # 确保所有节点都有层级，且 vt 层级最大
+    max_layer = max(layer.values()) if layer else 0
+    for v in range(N):
+        if v not in layer:
+            max_layer += 1
+            layer[v] = max_layer
+    # 强制 vt 在最右层
+    layer[vt] = max(layer.values()) + 1
+
+    # 手动计算分层坐标（左到右排布，source 在左，sink 在右）
+    pos = {}
+    # 按 layer 分组
+    layers = {}
+    for node, lvl in layer.items():
+        layers.setdefault(lvl, []).append(node)
+    sorted_layers = sorted(layers.keys())
+    for lvl in sorted_layers:
+        nodes_in_layer = layers[lvl]
+        n_nodes = len(nodes_in_layer)
+        for idx, node in enumerate(nodes_in_layer):
+            # x: 层号越大越靠右
+            x = lvl * 2.5
+            # y: 垂直居中分布
+            y = (idx - (n_nodes - 1) / 2) * 1.8
+            pos[node] = (x, y)
+
+    # ── 3. 逐行绘制 ──
+    for row_idx, snap in enumerate(history):
+        F_before = snap['F_before']
+        W        = snap['W']
+        path     = snap['path']
+        delta_f  = snap['delta_f']
+        unit_cost = snap['unit_cost']
+        it       = snap['iteration']
+
+        ax_left  = axes[row_idx][0]
+        ax_right = axes[row_idx][1]
+
+        # ----- 左图：物理图状态 -----
+        G_left = nx.DiGraph()
+        for u in range(N):
+            for v in range(N):
+                if C[u][v] > 0:
+                    G_left.add_edge(u, v)
+
+        # 根据 F_before 区分粗细与颜色
+        edge_colors_left = []
+        edge_widths_left  = []
+        for u, v in G_left.edges():
+            if F_before[u][v] > 0:
+                edge_colors_left.append('#d62728')   # 深红粗线：有流量
+                edge_widths_left.append(2.5)
+            else:
+                edge_colors_left.append('#aaaaaa')   # 浅灰细线：空边
+                edge_widths_left.append(0.8)
+
+        nx.draw_networkx_nodes(
+            G_left, pos, ax=ax_left,
+            node_size=700, node_color='#5dade2',
+            edgecolors='#2c3e50', linewidths=1.5
+        )
+        nx.draw_networkx_edges(
+            G_left, pos, ax=ax_left,
+            width=edge_widths_left, edge_color=edge_colors_left,
+            arrows=True, arrowsize=18, arrowstyle='->',
+            connectionstyle='arc3,rad=0.08'
+        )
+
+        # 左图边标签：(容量, 费用, 当前流量)
+        edge_labels_left = {}
+        for u, v in G_left.edges():
+            cap_str = '∞' if C[u][v] >= 99999 else str(C[u][v])
+            edge_labels_left[(u, v)] = f'({cap_str}, {B[u][v]}, {F_before[u][v]})'
+        nx.draw_networkx_edge_labels(
+            G_left, pos, ax=ax_left,
+            edge_labels=edge_labels_left,
+            font_size=7, font_color='#2c3e50',
+            label_pos=0.5
+        )
+
+        # 节点标签
+        nx.draw_networkx_labels(
+            G_left, pos, ax=ax_left,
+            labels={i: node_labels.get(i, f'v{i}') for i in range(N)},
+            font_size=9, font_weight='bold'
+        )
+
+        ax_left.set_title(
+            f'迭代 {it} — 物理图状态（更新前）',
+            fontsize=12, fontweight='bold'
+        )
+        ax_left.axis('off')
+
+        # ----- 右图：费用网络图 W -----
+        G_right = nx.DiGraph()
+        for u in range(N):
+            for v in range(N):
+                if W[u][v] != INF and u != v:
+                    G_right.add_edge(u, v)
+
+        # 默认边：弧线 + 箭头，防遮挡
+        nx.draw_networkx_nodes(
+            G_right, pos, ax=ax_right,
+            node_size=700, node_color='#f9e79f',
+            edgecolors='#2c3e50', linewidths=1.5
+        )
+        if G_right.number_of_edges() > 0:
+            nx.draw_networkx_edges(
+                G_right, pos, ax=ax_right,
+                width=1.2, edge_color='#7f8c8d',
+                arrows=True, arrowsize=18, arrowstyle='->',
+                connectionstyle='arc3,rad=0.15'
+            )
+
+        # 红色高亮增广链
+        path_edges = [(path[i], path[i + 1]) for i in range(len(path) - 1)
+                      if W[path[i]][path[i + 1]] != INF]
+        if path_edges:
+            nx.draw_networkx_edges(
+                G_right, pos, ax=ax_right,
+                edgelist=path_edges,
+                width=3.0, edge_color='#e74c3c',
+                arrows=True, arrowsize=22, arrowstyle='->',
+                connectionstyle='arc3,rad=0.15'
+            )
+
+        # 右图边标签：仅标注 W 值
+        edge_labels_right = {}
+        for u, v in G_right.edges():
+            edge_labels_right[(u, v)] = str(W[u][v])
+        nx.draw_networkx_edge_labels(
+            G_right, pos, ax=ax_right,
+            edge_labels=edge_labels_right,
+            font_size=7, font_color='#2c3e50',
+            label_pos=0.5
+        )
+
+        # 节点标签
+        nx.draw_networkx_labels(
+            G_right, pos, ax=ax_right,
+            labels={i: node_labels.get(i, f'v{i}') for i in range(N)},
+            font_size=9, font_weight='bold'
+        )
+
+        ax_right.set_title(
+            f'迭代 {it} — 费用网络 W\n'
+            f'压入流量 δ={delta_f}   单位费用={unit_cost}',
+            fontsize=12, fontweight='bold'
+        )
+        ax_right.axis('off')
+
+    plt.tight_layout(rect=[0, 0, 1, 0.96])
+    output_path = 'iteration_history.png'
+    plt.savefig(output_path, dpi=150, bbox_inches='tight')
+    print(f"\n迭代全景图已保存至: {output_path}")
+    # 尝试展示图片窗口（交互环境下生效）
+    try:
+        plt.show(block=False)
+        plt.pause(0.5)
+    except Exception:
+        pass
+    plt.close(fig)
 
 
 import json
@@ -188,7 +421,11 @@ def load_and_solve_from_json(json_file_path):
         B[u][v] = edge['cost']
 
     # 5. 调用算法求解
-    max_flow, min_cost = min_cost_max_flow(C, B, vs, vt, index_to_name)
+    max_flow, min_cost, history = min_cost_max_flow(C, B, vs, vt, index_to_name)
+
+    # 6. 绘制迭代全景图
+    if history:
+        plot_full_history(C, B, history, vs, vt, index_to_name)
 
     return max_flow, min_cost
 
